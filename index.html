@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Controle de Manutenções</title>
+  <style>
+    :root{font-family:Inter, system-ui, -apple-system, Roboto, "Segoe UI", Arial;}
+    body{max-width:900px;margin:28px auto;padding:20px;background:#f7f8fb;border-radius:12px}
+    h1{font-size:20px;margin:0 0 12px}
+    .card{background:white;padding:16px;border-radius:10px;box-shadow:0 6px 18px rgba(16,24,40,0.06);margin-bottom:16px}
+    label{display:block;margin-top:8px;font-size:13px;color:#374151}
+    input, select{width:100%;padding:10px;border:1px solid #e5e7eb;border-radius:8px;margin-top:6px;font-size:14px}
+    button{background:#0ea5a3;border:0;color:white;padding:10px 14px;border-radius:8px;cursor:pointer;margin-top:12px}
+    button.ghost{background:transparent;color:#0f172a;border:1px solid #e6eef0}
+    table{width:100%;border-collapse:collapse;margin-top:12px}
+    th,td{padding:8px;text-align:left;border-bottom:1px solid #f1f5f9}
+    .actions button{margin-right:6px}
+    .small{font-size:12px;color:#6b7280}
+    .overdue{color:red;font-weight:bold}
+    .alerta{background:#fee2e2;color:#991b1b;padding:10px;border-radius:8px;margin-bottom:12px;display:none}
+  </style>
+</head>
+<body>
+  <h1>Controle de Manutenções</h1>
+
+  <div id="alerta" class="alerta">⚠ Atenção: existem manutenções em atraso!</div>
+
+  <div class="card">
+    <form id="form">
+      <label for="empresa">Empresa</label>
+      <input id="empresa" name="empresa" placeholder="Nome da empresa" required />
+
+      <label for="dataInicial">Data inicial</label>
+      <input id="dataInicial" name="dataInicial" type="date" required />
+
+      <label for="periodicidade">Periodicidade</label>
+      <select id="periodicidade" name="periodicidade">
+        <option value="1">Mensal</option>
+        <option value="3">Trimestral</option>
+        <option value="6">Semestral</option>
+        <option value="12">Anual</option>
+      </select>
+
+      <button type="submit">Adicionar manutenção</button>
+    </form>
+  </div>
+
+  <div class="card">
+    <strong>Próximas manutenções</strong>
+    <div id="listContainer" style="margin-top:12px"></div>
+  </div>
+
+  <script>
+    const DB_NAME = 'manutencao_db';
+    const STORE = 'manutencoes';
+    const DB_VERSION = 1;
+
+    function openDb(){
+      return new Promise((resolve, reject) => {
+        const req = indexedDB.open(DB_NAME, DB_VERSION);
+        req.onupgradeneeded = (e) => {
+          const db = e.target.result;
+          if(!db.objectStoreNames.contains(STORE)){
+            db.createObjectStore(STORE, {keyPath:'id'});
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+    }
+
+    async function addRecord(record){
+      const db = await openDb();
+      return new Promise((res, rej) => {
+        const tx = db.transaction(STORE,'readwrite');
+        tx.objectStore(STORE).put(record);
+        tx.oncomplete = () => { db.close(); res(true); };
+        tx.onerror = () => { db.close(); rej(tx.error); };
+      });
+    }
+
+    async function getAll(){
+      const db = await openDb();
+      return new Promise((res, rej) => {
+        const tx = db.transaction(STORE,'readonly');
+        const req = tx.objectStore(STORE).getAll();
+        req.onsuccess = () => { db.close(); res(req.result); };
+        req.onerror = () => { db.close(); rej(req.error); };
+      });
+    }
+
+    async function deleteId(id){
+      const db = await openDb();
+      return new Promise((res, rej) => {
+        const tx = db.transaction(STORE,'readwrite');
+        tx.objectStore(STORE).delete(id);
+        tx.oncomplete = () => { db.close(); res(true); };
+        tx.onerror = () => { db.close(); rej(tx.error); };
+      });
+    }
+
+    function uid(){ return 'id_' + Date.now().toString(36) + Math.random().toString(36).slice(2,8); }
+
+    const form = document.getElementById('form');
+    const listContainer = document.getElementById('listContainer');
+    const alertaBox = document.getElementById('alerta');
+
+    form.addEventListener('submit', async (e)=>{
+      e.preventDefault();
+      const data = new FormData(form);
+      const empresa = data.get('empresa');
+      const dataInicial = new Date(data.get('dataInicial'));
+      const periodicidade = parseInt(data.get('periodicidade'));
+
+      const proxima = new Date(dataInicial);
+      proxima.setMonth(proxima.getMonth() + periodicidade);
+
+      const record = {
+        id: uid(),
+        empresa,
+        dataInicial: dataInicial.toISOString().slice(0,10),
+        periodicidade,
+        proxima: proxima.toISOString().slice(0,10)
+      };
+      await addRecord(record);
+      form.reset();
+      renderList();
+    });
+
+    async function renderList(){
+      const items = await getAll();
+      if(!items.length){ listContainer.innerHTML = '<p class="small">Nenhuma manutenção cadastrada.</p>'; alertaBox.style.display='none'; return; }
+      items.sort((a,b)=> new Date(a.proxima) - new Date(b.proxima));
+
+      const hoje = new Date().toISOString().slice(0,10);
+      let hasOverdue = false;
+
+      const rows = items.map(it => {
+        const atrasado = it.proxima < hoje;
+        if(atrasado) hasOverdue = true;
+        return `
+        <tr>
+          <td><strong>${it.empresa}</strong></td>
+          <td>Inicial: ${it.dataInicial}</td>
+          <td>Periodicidade: ${it.periodicidade} meses</td>
+          <td class="${atrasado ? 'overdue' : ''}">Próxima: ${it.proxima}</td>
+          <td class="actions"><button data-id="${it.id}" class="del">Apagar</button></td>
+        </tr>`;
+      }).join('');
+
+      listContainer.innerHTML = `<table><thead><tr><th>Empresa</th><th>Data inicial</th><th>Periodicidade</th><th>Próxima manutenção</th><th>Ações</th></tr></thead><tbody>${rows}</tbody></table>`;
+
+      alertaBox.style.display = hasOverdue ? 'block' : 'none';
+
+      if(hasOverdue){
+        // toque sonoro simples
+        const beep = new Audio("data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AAACABAAZGF0YQgAAAAA");
+        beep.play().catch(()=>{});
+      }
+
+      listContainer.querySelectorAll('.del').forEach(btn=>btn.addEventListener('click', async (ev)=>{
+        if(!confirm('Apagar este registro?')) return;
+        await deleteId(ev.currentTarget.dataset.id);
+        renderList();
+      }));
+    }
+
+    (function(){ renderList(); })();
+  </script>
+</body>
+</html>
